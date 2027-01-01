@@ -1,0 +1,17 @@
+namespace bloodtrail
+
+priv fn prepare_storage(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer db.close()
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS events (project_id TEXT NOT NULL, event_id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (project_id, event_id))")?
+}
+
+priv fn save_event(path: str, project_id: str, event: ErrorEvent) needs { std.sys.Fs } fails { bsqlite.Error } {
+    // The operator owns this local file, and startup validates it before listening.
+    let db = bsqlite.Database.open_rw_trusted(path)?
+    defer db.close()
+    let _ = db.exec_params(
+        "INSERT INTO events (project_id, event_id, payload) VALUES (?, ?, ?) ON CONFLICT(project_id, event_id) DO NOTHING",
+        [.Text(std.bytes.of_str(project_id)), .Text(std.bytes.of_str(event.id)), .Text(std.bytes.of_str(event.payload))],
+    )?
+}

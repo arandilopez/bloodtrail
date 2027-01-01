@@ -1,0 +1,81 @@
+namespace bloodtrail
+
+priv const MAX_ENVELOPE_BYTES: u64 = 1048576
+
+priv struct ErrorEvent {
+    id: str,
+    payload: str,
+}
+
+@derive(Copy)
+priv struct BadEnvelope {}
+
+priv fn valid_event_id(id: str) -> bool {
+    let bytes = std.bytes.of_str(id)
+    if bytes.len() != 32 { return false }
+    for c in bytes {
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102 || c >= 65 && c <= 70) { return false }
+    }
+    true
+}
+
+priv fn parse_envelope(body: [u8]) -> ErrorEvent fails { BadEnvelope, std.json.Bad, std.Malformed } {
+    if body.len() > MAX_ENVELOPE_BYTES { fail BadEnvelope {} }
+    let header_end = std.bytes.find_byte(body, 0, body.len(), 10u8)
+    if header_end == body.len() { fail BadEnvelope {} }
+    let item_start = header_end + 1
+    let item_end = std.bytes.find_byte(body, item_start, body.len(), 10u8)
+    if item_end == body.len() { fail BadEnvelope {} }
+
+    let header = std.json.Doc.parse(std.bytes.to_str(body[0..header_end])?)?
+    let item = std.json.Doc.parse(std.bytes.to_str(body[item_start..item_end])?)?
+    let id = json_str(header.root(), "event_id")
+    if !valid_event_id(id) || json_str(item.root(), "type") != "event" { fail BadEnvelope {} }
+
+    let start = item_end + 1
+    let end = match item.root().get("length") {
+        .Some(value) => {
+            let n = value.as_u64() ?? std.u64.MAX
+            if n > body.len() - start { fail BadEnvelope {} }
+            start + n
+        },
+        .None => std.bytes.find_byte(body, start, body.len(), 10u8),
+    }
+    if end != body.len() && !(end + 1 == body.len() && body[end] == 10u8) { fail BadEnvelope {} }
+    let payload = std.bytes.to_str(body[start..end])?
+    let event = std.json.Doc.parse(payload)?
+    if json_str(event.root(), "event_id") != id { fail BadEnvelope {} }
+    if !has_exception(event.root()) { fail BadEnvelope {} }
+    ErrorEvent { id: move id, payload: move payload }
+}
+
+priv fn json_str(node: std.json.DocNode, name: str) -> str {
+    if node.get(name) is .Some(field) { return field.as_str() ?? "" }
+    ""
+}
+
+priv fn has_exception(node: std.json.DocNode) -> bool {
+    if node.get("exception") is .Some(exception) {
+        if exception.get("values") is .Some(values) {
+            if values.at(0) is .Some(first) { return json_str(first, "type") != "" }
+        }
+    }
+    false
+}
+
+test "a byte length allows multiline event JSON" {
+    let id = "0123456789abcdef0123456789abcdef"
+    let payload = "{\n\"event_id\":\"$id\",\n\"exception\":{\"values\":[{\"type\":\"Error\"}]}}"
+    let n = std.bytes.of_str(payload).len()
+    let body = "{\"event_id\":\"$id\"}\n{\"type\":\"event\",\"length\":$n}\n$payload\n"
+    let event = parse_envelope(std.bytes.of_str(body))?
+    assert event.id == id
+    assert event.payload == payload
+}
+
+test "a malformed length does not fall back to newline framing" {
+    let id = "0123456789abcdef0123456789abcdef"
+    let body = "{\"event_id\":\"$id\"}\n{\"type\":\"event\",\"length\":\"invalid\"}\n{\"event_id\":\"$id\",\"exception\":{\"values\":[{\"type\":\"Error\"}]}}"
+    let event: Option<ErrorEvent> = try parse_envelope(std.bytes.of_str(body))
+    assert event is .None
+}

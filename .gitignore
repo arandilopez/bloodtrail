@@ -7,4 +7,6 @@
 *.o
 *.obj
 /bloodtrail
+/test/e2e/node_modules/
+/*.sqlite3*
 .unipi
