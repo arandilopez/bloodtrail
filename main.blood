@@ -1,13 +1,76 @@
 namespace bloodtrail
 
-pub fn greet() -> str {
-    "hello from bloodtrail\n"
+@derive(Copy)
+priv struct InvalidConfig {}
+
+priv layer Ingestion(move db_path: str, move project_id: str, move public_key: str): http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Post, "/api/{project_id}/envelope/", 0u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        if (req.param(0) ?? "") != project_id { return http.Response.status(404u16) }
+        if !valid_key(req.query(), public_key) { return http.Response.status(403u16) }
+        let encoding = req.header("content-encoding") ?? "identity"
+        if encoding != "identity" && encoding != "gzip" { return http.Response.status(415u16) }
+
+        let parsed: Option<ErrorEvent> = try {
+            if encoding == "gzip" {
+                let decoded = std.compress.gzip.decompress(req.body_bytes(), MAX_ENVELOPE_BYTES)?
+                parse_envelope(decoded)?
+            } else {
+                parse_envelope(req.body_bytes())?
+            }
+        }
+        if parsed is .Some(event) {
+            match try save_event(db_path, project_id, event) {
+                .Ok(true) => http.Response.status(200u16),
+                .Ok(false) => http.Response.status(409u16),
+                .Err(_) => http.Response.status(503u16),
+            }
+        } else {
+            http.Response.status(400u16)
+        }
+    }
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+priv fn valid_key(query: [u8], public_key: str) -> bool {
+    try {
+        let params = std.url.QueryParams.parse(std.bytes.to_str(query)?)?
+        let keys = params.get_all("sentry_key")
+        keys.len() == 1 && keys[0] == public_key
+    } catch {
+        std.Malformed { .. } => false,
+    }
 }
 
-test "greets" {
-    assert greet() == "hello from bloodtrail\n"
+priv fn is_ascii_token(value: str, digits_only: bool) -> bool {
+    let bytes = std.bytes.of_str(value)
+    if bytes.len() == 0 || bytes.len() > 128 { return false }
+    for c in bytes {
+        let digit = c >= 48 && c <= 57
+        let letter = c >= 65 && c <= 90 || c >= 97 && c <= 122
+        if !digit && (digits_only || !letter) { return false }
+    }
+    true
+}
+
+pub fn main() fails { InvalidConfig, IncompatibleStorage, bsqlite.Error, http.RouteConflict, std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let project_id = std.sys.Env.var_strict("BLOODTRAIL_PROJECT_ID")? ?? ""
+        let public_key = std.sys.Env.var_strict("BLOODTRAIL_PUBLIC_KEY")? ?? ""
+        let db_path = std.sys.Env.var_strict("BLOODTRAIL_DB")? ?? ""
+        let port_text = std.sys.Env.var_strict("BLOODTRAIL_PORT")? ?? "8080"
+        let port = std.num.parse_u64(port_text)?
+        if !is_ascii_token(project_id, true) || !is_ascii_token(public_key, false) || db_path == "" || port == 0 || port > 65535 {
+            std.sys.Stdio.write_err_bytes("Set BLOODTRAIL_PROJECT_ID (digits), BLOODTRAIL_PUBLIC_KEY (alphanumeric), BLOODTRAIL_DB (path), and optionally BLOODTRAIL_PORT (1-65535).\n")?
+            fail InvalidConfig {}
+        }
+        prepare_storage(db_path)?
+        provide { Ingestion(move db_path, move project_id, move public_key) } {
+            let options = http.ServeOptions { config: http.Config { max_body: MAX_ENVELOPE_BYTES } }
+            http.serve_with(port.to_u16(), options, |_ms: u64| -> http.TickAction { .Continue })?
+        }
+    }
 }
