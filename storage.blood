@@ -1,17 +1,39 @@
 namespace bloodtrail
 
-priv fn prepare_storage(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+priv const INSERT_EVENT: str = "INSERT INTO events (project_id, event_id, payload) VALUES (?, ?, ?) ON CONFLICT(project_id, event_id) DO NOTHING"
+
+@derive(Copy)
+priv struct IncompatibleStorage {}
+
+priv fn prepare_storage(path: str) needs { std.sys.Fs } fails { bsqlite.Error, IncompatibleStorage } {
     let db = bsqlite.Database.open_rw(path)?
     defer db.close()
     let _ = db.exec("CREATE TABLE IF NOT EXISTS events (project_id TEXT NOT NULL, event_id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (project_id, event_id))")?
+    let columns = db.query("PRAGMA table_info(events)")?
+    if columns.len() != 3 || !event_column(columns, 0, "project_id", 1) ||
+        !event_column(columns, 1, "event_id", 2) || !event_column(columns, 2, "payload", 0) {
+        fail IncompatibleStorage {}
+    }
 }
 
-priv fn save_event(path: str, project_id: str, event: ErrorEvent) needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn event_column(columns: bsqlite.RowSet, row: u64, name: str, key_order: i64) -> bool {
+    let column = columns.cell(row, 1)
+    let kind = columns.cell(row, 2)
+    let not_null = columns.cell(row, 3)
+    let key = columns.cell(row, 5)
+    if column is .Some(c) && kind is .Some(t) && not_null is .Some(n) && key is .Some(k) {
+        return (c.as_str() ?? "") == name && (t.as_str() ?? "") == "TEXT" &&
+            (n.as_i64() ?? 0) == 1 && (k.as_i64() ?? -1) == key_order
+    }
+    false
+}
+
+priv fn save_event(path: str, project_id: str, event: ErrorEvent) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     // The operator owns this local file, and startup validates it before listening.
     let db = bsqlite.Database.open_rw_trusted(path)?
     defer db.close()
-    let _ = db.exec_params(
-        "INSERT INTO events (project_id, event_id, payload) VALUES (?, ?, ?) ON CONFLICT(project_id, event_id) DO NOTHING",
-        [.Text(std.bytes.of_str(project_id)), .Text(std.bytes.of_str(event.id)), .Text(std.bytes.of_str(event.payload))],
-    )?
+    let params: Vec<bsqlite.OwnedVal> = [.Text(std.bytes.of_str(project_id)), .Text(std.bytes.of_str(event.id)), .Text(std.bytes.of_str(event.payload))]
+    if db.exec_params(INSERT_EVENT, params)? == 1 { return true }
+    let same = db.query_params("SELECT 1 FROM events WHERE project_id = ? AND event_id = ? AND payload = ?", params)?
+    same.len() == 1
 }

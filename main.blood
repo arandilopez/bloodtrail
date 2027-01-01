@@ -25,7 +25,8 @@ priv layer Ingestion(move db_path: str, move project_id: str, move public_key: s
         }
         if parsed is .Some(event) {
             match try save_event(db_path, project_id, event) {
-                .Ok(_) => http.Response.status(200u16),
+                .Ok(true) => http.Response.status(200u16),
+                .Ok(false) => http.Response.status(409u16),
                 .Err(_) => http.Response.status(503u16),
             }
         } else {
@@ -55,7 +56,7 @@ priv fn is_ascii_token(value: str, digits_only: bool) -> bool {
     true
 }
 
-pub fn main() fails { InvalidConfig, bsqlite.Error, http.RouteConflict, std.sys.IoError, std.Malformed, std.Overflow } {
+pub fn main() fails { InvalidConfig, IncompatibleStorage, bsqlite.Error, http.RouteConflict, std.sys.IoError, std.Malformed, std.Overflow } {
     provide { std.sys.Host } {
         let project_id = std.sys.Env.var_strict("BLOODTRAIL_PROJECT_ID")? ?? ""
         let public_key = std.sys.Env.var_strict("BLOODTRAIL_PUBLIC_KEY")? ?? ""

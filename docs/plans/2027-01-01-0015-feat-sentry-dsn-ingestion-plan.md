@@ -114,8 +114,9 @@ None. The Planning Contract resolves the deferred SDK and configuration decision
 
 - KTD1. Use Blood 0.0.30 and its `http` and `bsqlite` packages, with only the required dependency grants. A scratch build served a real HTTP request and wrote a parameterized row that system SQLite could read.
 - KTD2. Configure one project with `BLOODTRAIL_PROJECT_ID`, `BLOODTRAIL_PUBLIC_KEY`, and `BLOODTRAIL_DB`; default `BLOODTRAIL_PORT` to `8080`. Bind to loopback and leave TLS termination and public exposure to the operator's reverse proxy.
-- KTD3. Accept `POST /api/{project_id}/envelope/` and the `sentry_key` query parameter used by `@sentry/node` 11.30.0. Reject duplicate query keys, malformed envelopes, and missing or inconsistent event IDs. A public DSN key routes writes; it does not authenticate user accounts or protect a public endpoint from abuse.
-- KTD4. Bound request and decoded sizes. Accept the envelope framing and encodings needed by the pinned SDK. Validate the JSON before writing, then store the event JSON with its project and event ID in a parameterized SQLite insert. Return an HTTP success status only after the insert succeeds.
+- KTD3. Accept `POST /api/{project_id}/envelope/` and the `sentry_key` query parameter used by `@sentry/node` 11.30.0. Reject duplicate `sentry_key` parameters, malformed envelopes, and missing or inconsistent event IDs. A public DSN key routes writes; it does not authenticate user accounts or protect a public endpoint from abuse.
+- KTD4. Bound request and decoded sizes. Accept the envelope framing and encodings needed by the pinned SDK. Validate the JSON before writing, then store the event JSON with its project and event ID in a parameterized SQLite insert. Return an HTTP success status only after storage succeeds or when an identical event already exists.
+  Return a conflict if the project and event ID already identify a different payload.
 
 ## Implementation Units
 

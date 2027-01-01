@@ -15,7 +15,8 @@ Install Blood 0.0.30 and a supported Clang toolchain.
 ```sh
 export BLOODTRAIL_PROJECT_ID=42
 export BLOODTRAIL_PUBLIC_KEY=0123456789abcdef0123456789abcdef
-export BLOODTRAIL_DB="$PWD/bloodtrail.sqlite3"
+install -d -m 700 "$HOME/.local/state/bloodtrail"
+export BLOODTRAIL_DB="$HOME/.local/state/bloodtrail/events.sqlite3"
 export BLOODTRAIL_PORT=8080
 blood run
 ```
@@ -27,7 +28,8 @@ For an existing Node.js integration, set its DSN to `http://0123456789abcdef0123
 
 Bloodtrail binds to loopback and limits each request body to 1 MiB, before and after optional gzip decompression.
 For remote apps, use a reverse proxy with HTTPS, rate limits, and the same request size limit.
-Use a persistent database path that only the Bloodtrail operator and process can write to.
+Use a private, persistent directory for the database and its SQLite sidecar files.
+Only the Bloodtrail operator and process should be able to read or write these files.
 The DSN key is public to the sender; it is not a user password or a substitute for network controls.
 
 Use a SQLite client to verify that an event arrived:

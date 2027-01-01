@@ -46,8 +46,13 @@ def with_server(binary, db, port)
     yield
   ensure
     if pid
-      Process.kill('TERM', pid) rescue Errno::ESRCH
-      Process.waitpid(pid)
+      begin
+        Process.kill('TERM', pid)
+      rescue Errno::ESRCH
+        # The process already exited.
+      ensure
+        Process.waitpid(pid)
+      end
     end
   end
 end
@@ -75,18 +80,40 @@ Dir.mktmpdir('bloodtrail-e2e-') do |dir|
   port = TCPServer.open('127.0.0.1', 0) { |socket| socket.addr[1] }
   run!('blood', 'build', '-o', binary, chdir: ROOT)
 
-  event_id = with_server(binary, db, port) do
-    dsn = "http://#{KEY}@127.0.0.1:#{port}/#{PROJECT}"
-    run!({ 'SENTRY_DSN' => dsn }, 'node', FIXTURE)
+  incompatible = File.join(dir, 'incompatible.sqlite3')
+  run!('sqlite3', incompatible, 'CREATE TABLE events (project_id TEXT, event_id TEXT, payload TEXT)')
+  env = { 'BLOODTRAIL_PROJECT_ID' => PROJECT, 'BLOODTRAIL_PUBLIC_KEY' => KEY,
+          'BLOODTRAIL_DB' => incompatible, 'BLOODTRAIL_PORT' => port.to_s }
+  rejected = Process.spawn(env, binary, out: File::NULL, err: File::NULL)
+  begin
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+    until Process.waitpid(rejected, Process::WNOHANG)
+      raise 'Server did not reject the incompatible database' if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+      sleep 0.02
+    end
+    expect($?.exitstatus, 1)
+    rejected = nil
+  ensure
+    if rejected
+      Process.kill('TERM', rejected) rescue Errno::ESRCH
+      Process.waitpid(rejected) rescue Errno::ECHILD
+    end
   end
-  raise "Invalid SDK event ID: #{event_id.inspect}" unless event_id.match?(/\A[0-9a-f]{32}\z/)
+
+  ids = with_server(binary, db, port) do
+    dsn = "http://#{KEY}@127.0.0.1:#{port}/#{PROJECT}"
+    JSON.parse(run!({ 'SENTRY_DSN' => dsn }, 'node', FIXTURE))
+  end
 
   with_server(binary, db, port) do
     rows = JSON.parse(run!('sqlite3', '-json', db, 'SELECT project_id, event_id, payload FROM events'))
-    expect(rows.length, 1)
-    expect(rows.first.fetch('project_id'), PROJECT)
-    expect(rows.first.fetch('event_id'), event_id)
-    payload = JSON.parse(rows.first.fetch('payload'))
+    expect(rows.map { |row| row.fetch('project_id') }.uniq, [PROJECT])
+    expect(rows.map { |row| row.fetch('event_id') }.sort, ids.values.sort)
+    payloads = rows.to_h { |row| [row.fetch('event_id'), JSON.parse(row.fetch('payload'))] }
+    payload = payloads.fetch(ids.fetch('id'))
+    value_only = payloads.fetch(ids.fetch('valueOnlyId')).fetch('exception').fetch('values').first
+    expect(value_only.fetch('value'), 'Value-only exception')
     exception = payload.fetch('exception').fetch('values').first
     expect(exception.fetch('value'), 'Bloodtrail end-to-end exception')
     raise 'Missing exception stack frames' if exception.fetch('stacktrace').fetch('frames').empty?
@@ -96,21 +123,23 @@ Dir.mktmpdir('bloodtrail-e2e-') do |dir|
     expect(submit(port, body, query: 'sentry_key=wrong'), 403)
     expect(submit(port, body, query: "sentry_key=#{KEY}&sentry_key=wrong"), 403)
     expect(submit(port, body.delete_suffix('}')), 400)
+    expect(submit(port, body.sub(/}\z/, ']')), 400)
     expect(submit(port, body.sub('1' * 32, '3' * 32)), 400)
     expect(submit(port, body + "\n{}"), 400)
     expect(submit(port, 'not gzip', encoding: 'gzip'), 400)
     expect(submit(port, 'x' * (1_048_576 + 1)), 413)
-    expect(run!('sqlite3', db, 'SELECT count(*) FROM events'), '1')
+    expect(run!('sqlite3', db, 'SELECT count(*) FROM events'), '2')
 
     compressed = Zlib.gzip(body)
     expect(submit(port, compressed, encoding: 'gzip'), 200)
     expect(submit(port, compressed, encoding: 'gzip'), 200)
-    expect(run!('sqlite3', db, 'SELECT count(*) FROM events'), '2')
+    expect(submit(port, body.sub('test', 'else')), 409)
+    expect(run!('sqlite3', db, 'SELECT count(*) FROM events'), '3')
 
     File.rename(db, "#{db}.original")
     Dir.mkdir(db)
     expect(submit(port, envelope('2' * 32)), 503)
-    expect(run!('sqlite3', "#{db}.original", 'SELECT count(*) FROM events'), '2')
+    expect(run!('sqlite3', "#{db}.original", 'SELECT count(*) FROM events'), '3')
   end
   puts 'PASS: live Sentry SDK, restart, invalid requests, gzip, retry, and SQLite failure'
 end

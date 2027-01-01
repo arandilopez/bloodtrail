@@ -57,7 +57,10 @@ priv fn json_str(node: std.json.DocNode, name: str) -> str {
 priv fn has_exception(node: std.json.DocNode) -> bool {
     if node.get("exception") is .Some(exception) {
         if exception.get("values") is .Some(values) {
-            if values.at(0) is .Some(first) { return json_str(first, "type") != "" }
+            let entries = values.elems()
+            while entries.next(values) is .Some(value) {
+                if json_str(value, "type") != "" || json_str(value, "value") != "" { return true }
+            }
         }
     }
     false
